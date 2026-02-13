@@ -66,76 +66,10 @@ En lugar de dejar todo en `views.py`, se diseñó una arquitectura clara por cap
 
 ---
 
-### 3. Diagrama de clases (Mermaid)
+### 3. Diagrama de clases
 
-classDiagram
-    direction LR
+<img width="1558" height="838" alt="image" src="https://github.com/user-attachments/assets/d6fb3555-ae09-404e-b7ee-87cea42ad743" />
 
-    class CrearAlquilerView {
-        +post(request)
-    }
 
-    class AlquilerService {
-        +crear_por_defecto()
-        +crear_alquiler(datos)
-        -_obtener_equipo()
-        -_parsear_fechas()
-        -_es_demanda_alta()
-        -_es_baja_disponibilidad()
-        -_decrementar_stock()
-    }
 
-    class AlquilerBuilder {
-        +para_usuario(usuario)
-        +con_equipo(equipo)
-        +en_fechas(inicio, fin)
-        +build()
-    }
-
-    class TarifaFactory {
-        +crear_motor()
-    }
-
-    class MotorTarifasReal {
-        +calcular_tarifa(precio_por_dia, dias, contexto)
-    }
-
-    class MotorTarifasMock {
-        +calcular_tarifa(precio_por_dia, dias, contexto)
-    }
-
-    class NotificadorFactory {
-        +crear()
-    }
-
-    class NotificadorBase {
-        <<interface>>
-        +enviar_confirmacion(alquiler)
-        +enviar_recordatorio(alquiler)
-    }
-
-    class NotificadorMock {
-        +enviar_confirmacion(alquiler)
-        +enviar_recordatorio(alquiler)
-    }
-
-    class NotificadorEmail {
-        +enviar_confirmacion(alquiler)
-        +enviar_recordatorio(alquiler)
-    }
-
-    class Equipo
-    class Alquiler
-
-    CrearAlquilerView --> AlquilerService : usa
-    AlquilerService --> AlquilerBuilder : usa
-    AlquilerService --> TarifaFactory : usa
-    TarifaFactory --> MotorTarifasReal
-    TarifaFactory --> MotorTarifasMock
-    AlquilerService --> NotificadorFactory : usa
-    NotificadorFactory --> NotificadorBase
-    NotificadorBase <|-- NotificadorMock
-    NotificadorBase <|-- NotificadorEmail
-    AlquilerService --> Equipo
-    AlquilerService --> Alquiler
 
