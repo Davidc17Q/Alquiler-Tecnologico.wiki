@@ -1,107 +1,166 @@
-## Implementación del Patrón Creacional en TechRent
+## TechRent
 
-### 1. Problema identificado (antes de la refactorización)
+### 1. Alcance de la funcionalidad
 
-La funcionalidad crítica seleccionada es **“Crear Alquiler con cálculo de tarifa dinámica”**.
+- **Proyecto**: TechRent – plataforma de alquiler de equipos tecnológicos.
+- **Funcionalidad refactorizada**: creación de un **Alquiler** con **cálculo de tarifa dinámica**.
+- **Requisitos del taller**:
+  - Service Layer (vista < 15 líneas, sin lógica de negocio).
+  - Patrón **Builder** para construcción/validación del `Alquiler`.
+  - Patrón **Factory** para variar comportamiento según entorno (`ENV_TYPE`).
+  - Arquitectura en capas (`domain/`, `application/`, `infrastructure/`, `views`).
 
-En una arquitectura Django tradicional, esta lógica suele concentrarse en la vista:
+El objetivo es aislar las reglas de negocio (tarifas, validaciones) del framework Django, mejorando mantenibilidad, testabilidad y cumplimiento de SOLID.
 
-- **Lógica de negocio en la view**:
-  - Cálculo de tarifas (`precio * días`, temporadas, demanda, stock).
-  - Validaciones de dominio (fechas, disponibilidad de equipo, usuario).
-  - Cambios de estado y persistencia (`.save()` directo).
-- **Acoplamiento fuerte a Django**:
-  - El dominio depende de `HttpRequest`, `JsonResponse`, ORM y detalles de infraestructura.
-- **Dificultad para probar**:
-  - No hay puntos claros para inyectar mocks ni cambiar comportamiento por entorno.
+---
 
-El taller exige aplicar:
+### 2. Arquitectura por capas
 
-- **Service Layer** (vista < 15 líneas).
-- **Patrón Builder** (construcción y validación del `Alquiler`).
-- **Patrón Factory** (cambio de comportamiento con `ENV_TYPE`).
-- **Arquitectura en capas** (`domain/`, `application/`, `infrastructure/`, `views`).
+#### 2.1. Estructura de directorios
 
-### 2. Solución arquitectónica aplicada
+```text
+Alquiler-Tecnologico/
+├── application/
+│   └── services/
+│       └── alquiler_service.py
+├── domain/
+│   └── builders/
+│       └── alquiler_builder.py
+├── infrastructure/
+│   ├── factories/
+│   │   └── notificador_factory.py
+│   └── notificadores/
+│       ├── base.py
+│       ├── email.py
+│       └── mock.py
+└── rentals/
+    ├── domain/
+    │   ├── motor_tarifas.py
+    │   └── alquiler_builder.py  (versión previa, ahora reemplazada por domain/builders/)
+    ├── infra/
+    │   └── tarifa_factory.py
+    ├── models.py
+    ├── urls.py
+    └── views.py
+```
 
-- **Capa de Interfaz**:
-  - Archivo: `rentals/views.py`
-  - `CrearAlquilerView` es una CBV muy delgada:
-    - Lee datos del `request`.
-    - Instancia el `AlquilerService`.
-    - Devuelve `JsonResponse`.
-  - No contiene lógica de negocio ni llamadas directas a `.save()`.
+#### 2.2. Responsabilidades por capa
 
-- **Capa de Aplicación (Service Layer)**:
-  - Archivo: `application/services/alquiler_service.py`
-  - `AlquilerService`:
-    - Orquesta todo el flujo de creación de alquiler:
-      - Usar `AlquilerBuilder` para construir un `Alquiler` válido.
-      - Invocar `TarifaFactory` → `MotorTarifasReal` / `MotorTarifasMock`.
-      - Calcular el costo final.
-      - Actualizar stock del `Equipo`.
-      - Guardar el `Alquiler`.
-      - Enviar la notificación (`NotificadorMock` / `NotificadorEmail`).
-    - Usa `@transaction.atomic` para garantizar consistencia.
+- **Presentación (`rentals/views.py`)**
+  - `CrearAlquilerView` (CBV):
+    - Lee datos de `request.POST` y el `request.user`.
+    - Crea una instancia de `AlquilerService` mediante `AlquilerService.crear_por_defecto()`.
+    - Devuelve un `JsonResponse` con el resultado.
+  - Sin validaciones de dominio ni acceso directo al ORM → cumple SRP.
 
-- **Capa de Dominio**:
-  - Builder:
-    - Archivo: `domain/builders/alquiler_builder.py`
-    - `AlquilerBuilder` implementa Fluent Interface:
-      - `.para_usuario(usuario)`
-      - `.con_equipo(equipo)`
-      - `.en_fechas(fecha_inicio, fecha_fin)`
-      - `.build()`
-    - Valida:
-      - Usuario obligatorio.
-      - Equipo obligatorio y con stock disponible.
-      - Fechas obligatorias, no en el pasado, `fin > inicio`.
-    - En caso de error, `build()` lanza `ValidationError`.
-  - Motor de tarifas:
-    - Archivo: `rentals/domain/motor_tarifas.py`
-    - `MotorTarifasReal` aplica:
-      - Temporada alta (+25 %).
-      - Alta demanda (>80 %) (+15 %).
-      - Baja disponibilidad (stock < 3) (+10 %).
-    - `MotorTarifasMock` devuelve solo `precio_por_dia * días`.
-    - Internamente usa un mini Strategy para temporada, demanda y disponibilidad.
+- **Aplicación (`application/services/alquiler_service.py`)**
+  - `AlquilerService` implementa el **caso de uso** “Crear Alquiler con cálculo de tarifa dinámica”:
+    - Obtiene el `Equipo` y valida su existencia.
+    - Parsea y valida fechas de entrada.
+    - Usa `AlquilerBuilder` para construir un objeto `Alquiler` válido (no persistido).
+    - Usa `TarifaFactory` → `MotorTarifasReal/Mock` para calcular la tarifa final.
+    - Actualiza el stock del `Equipo` y guarda el `Alquiler` dentro de un `@transaction.atomic`.
+    - Envía una notificación (mock o email) usando `NotificadorFactory`.
 
-- **Capa de Infraestructura**:
-  - Motor de tarifas:
-    - Archivo: `rentals/infra/tarifa_factory.py`
-    - `TarifaFactory` decide el motor de tarifas según `ENV_TYPE` (`DEV`/`PROD`).
-  - Notificaciones:
-    - Directorio: `infrastructure/notificadores/`
-      - `base.py`: `NotificadorBase` (interfaz).
-      - `mock.py`: `NotificadorMock` (imprime en consola).
-      - `email.py`: `NotificadorEmail` (usa `send_mail`, pensado para SendGrid/SES).
-    - `infrastructure/factories/notificador_factory.py`:
-      - `NotificadorFactory.crear()` decide el notificador según `ENV_TYPE` (`development` / `production`).
+- **Dominio**
+  - `domain/builders/alquiler_builder.py`:
+    - `AlquilerBuilder`:
+      - Fluent interface:
+        - `para_usuario(usuario)`
+        - `con_equipo(equipo)`
+        - `en_fechas(fecha_inicio, fecha_fin)`
+      - Valida:
+        - Usuario obligatorio.
+        - Equipo obligatorio y con `stock_disponible > 0`.
+        - Fechas obligatorias, `fecha_inicio` no en el pasado y `fecha_fin > fecha_inicio`.
+      - `build()` lanza `ValidationError` si encuentra errores, y solo entonces retorna una instancia de `Alquiler` no persistida.
+  - `rentals/domain/motor_tarifas.py`:
+    - `MotorTarifasReal`:
+      - Calcula el precio base: `precio_por_dia * días`.
+      - Aplica incrementos según:
+        - Temporada alta (+25 %).
+        - Alta demanda (>80 % de ocupación) (+15 %).
+        - Baja disponibilidad (stock < 3) (+10 %).
+    - `MotorTarifasMock`:
+      - Devuelve simplemente `precio_por_dia * días`.
+    - Estrategias internas (`EstrategiaTemporada`, `EstrategiaDemanda`, `EstrategiaDisponibilidad`) implementan un mini patrón **Strategy** para cada ajuste.
+
+- **Infraestructura**
+  - `rentals/infra/tarifa_factory.py`:
+    - `TarifaFactory` selecciona el motor de tarifas según `ENV_TYPE`:
+      - `"PROD"` → `MotorTarifasReal`.
+      - `"DEV"` (u otros) → `MotorTarifasMock`.
+  - `infrastructure/notificadores/`:
+    - `NotificadorBase`: interface para envío de notificaciones de alquiler.
+    - `NotificadorMock`: implementación de prueba (solo imprime en consola).
+    - `NotificadorEmail`: implementación real basada en `send_mail` (pensada para integrar SendGrid/SES).
+  - `infrastructure/factories/notificador_factory.py`:
+    - `NotificadorFactory.crear()`:
+      - Lee `ENV_TYPE`.
+      - `"development" / "DEV"` → `NotificadorMock`.
+      - `"production" / "PROD"` → `NotificadorEmail`.
+
+---
+
+### 4. Justificación de decisiones de diseño
+
+#### 4.1. Service Layer
+
+- Se centraliza la lógica de negocio del caso de uso en `AlquilerService`:
+  - Cumple el principio **SRP**: la vista deja de coordinar múltiples responsabilidades.
+  - Facilita pruebas unitarias: el servicio recibe datos simples (`dict`) y objetos de dominio, sin depender de `HttpRequest`.
+  - Permite inyección de dependencias:
+    - `notificador` (mock/email).
+    - `modelo_alquiler` (para posibles dobles de prueba).
+    - `tarifa_factory` (motor real/mock).
+
+#### 4.2. Builder (`AlquilerBuilder`)
+
+- Evita construir objetos `Alquiler` parcialmente válidos en distintas partes del código.
+- Encapsula:
+  - Todas las **reglas de creación** de un alquiler (usuario, equipo, fechas).
+  - Verificaciones de disponibilidad de equipo.
+- `build()` es el único punto que:
+  - Asegura que los datos son consistentes.
+  - Lanza `ValidationError` si existen errores → no se llega a `.save()` sin pasar las validaciones.
+- Esto respeta **Tell, Don’t Ask** y reduce duplicación de lógica de validación.
+
+#### 4.3. Factory (`TarifaFactory` y `NotificadorFactory`)
+
+- Los requisitos del taller exigen demostrar cambio de comportamiento según entorno.
+- `TarifaFactory`:
+  - Cambia entre `MotorTarifasReal` y `MotorTarifasMock` sin modificar el código del Service.
+  - Permite ejecutar pruebas con lógica simplificada (Mock) o con reglas completas (Real).
+- `NotificadorFactory`:
+  - Desacopla el caso de uso del mecanismo concreto de notificación.
+  - Permite:
+    - En **development** → `NotificadorMock` (no se envían correos reales).
+    - En **production** → `NotificadorEmail` (envío real vía `send_mail` o futuros proveedores).
+- Ambas factories mejoran **Open/Closed**: se pueden agregar nuevas implementaciones sin tocar el servicio.
+
+#### 4.4. Motor de Tarifas (Strategy interno)
+
+- `MotorTarifasReal` aplica reglas de:
+  - Temporada, demanda y disponibilidad.
+- Separamos cada regla en una estrategia (`EstrategiaTemporada`, `EstrategiaDemanda`, `EstrategiaDisponibilidad`):
+  - Facilita probar cada ajuste de forma aislada.
+  - Permite extender o modificar reglas sin cambiar la interface de `MotorTarifasReal`.
+- `MotorTarifasMock` existe para soportar pruebas y entornos de desarrollo donde no interesa la complejidad de la tarifa.
+
+#### 4.5. Vista delgada (< 15 líneas)
+
+- La vista de creación de alquiler cumple:
+  - **Máximo 15 líneas**.
+  - Solo:
+    - Recupera datos del request.
+    - Invoca el Service.
+    - Retorna una respuesta HTTP.
+- Esto muestra claramente la separación entre:
+  - Lógica de presentación.
+  - Lógica de aplicación/dominio.
 
 
-### 3. Métricas de mejora
-
-- **Vista de creación de alquiler**:
-  - Antes: vista con mezcla de responsabilidades (controlador + servicio + dominio).
-  - Ahora: `CrearAlquilerView` tiene 6 líneas efectivas y solo:
-    - Lee `request.POST` y `request.user`.
-    - Llama a `AlquilerService`.
-    - Devuelve `JsonResponse`.
-
-- **Separación de capas**:
-  - Dominio no sabe de HTTP.
-  - Service no importa `django.http`.
-  - Vistas no contienen lógica de negocio.
-
-- **Testabilidad**:
-  - Se puede probar:
-    - `AlquilerBuilder` de forma aislada.
-    - `AlquilerService` con `NotificadorMock`.
-    - `MotorTarifasReal`/`Mock` vía `TarifaFactory` y `ENV_TYPE`.
-
-
-
-### 4. Diagrama de clases
+### 5. Diagrama de clases
 
 <img width="1558" height="838" alt="image" src="https://github.com/user-attachments/assets/d6fb3555-ae09-404e-b7ee-87cea42ad743" />
 
